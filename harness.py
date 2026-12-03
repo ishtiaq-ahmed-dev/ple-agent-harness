@@ -82,6 +82,27 @@ NOTE = (
     " check what you wrote. When you are done, reply with a short summary of"
     " what you delivered and where."
 )
+# Second pass: a fresh Pi session (no memory of the first) re-derives the
+# acceptance checks from the instruction and repairs the deliverables. Skipped
+# when the first pass ran out of time or fewer than AUDIT_MIN_SEC remain.
+AUDIT_MIN_SEC = 900
+AUDIT = (
+    "Another engineer has already worked on the task below and left"
+    " deliverables in the working directory. You are the independent reviewer"
+    " who signs them off. Do not trust their summary, notes, or check scripts:"
+    " their checks may share the mistakes of their design.\n"
+    "1. Read the instruction and the files it points to. List every"
+    " requirement the deliverables are graded on: gates, formats, file"
+    " locations, numeric limits, tolerances and allowances, exactly as"
+    " written.\n"
+    "2. Write your own checks from that list alone, using the strictest"
+    " reading of each rule, and run them on the delivered files.\n"
+    "3. Fix every failure in the deliverables and re-run your checks until"
+    " they pass. Keep what already passes; do not start over unless a"
+    " deliverable is missing or unusable.\n"
+    "Reply with a short summary of what is delivered and where.\n\n"
+    "--- TASK INSTRUCTION ---\n"
+)
 TIME_NOTE = (
     " You have about {minutes} minutes in all; leave time to finish the"
     " deliverables."
@@ -292,38 +313,48 @@ async def solve(session: taskbridge.Session) -> str:
       name, model = await asyncio.to_thread(
           configure, agent_dir, relay, session, env
       )
-      argv = [
-          PI,
-          "--print",
-          "--mode",
-          "json",
-          "--no-session",
-          "-nc",
-          "-ns",
-          "-np",
-          "-na",
-          "-e",
-          str(HERE / "task-tools.ts"),
-          "--provider",
-          name,
-          "--model",
-          model,
-          "--thinking",
-          THINKING,
-          "--append-system-prompt",
-          note(session),
-      ]
       run = Run(session, model)
-      done = await taskbridge.run_process(
-          argv,
-          session,
-          env=env,
-          cwd=str(work),
-          on_line=run.on_line,
-          stdin=session.instruction.encode(),
-          stop_before_sec=STOP_BEFORE_SEC,
-          log_prefix="pi: ",
-      )
+      for prompt in (session.instruction, AUDIT + session.instruction):
+        argv = [
+            PI,
+            "--print",
+            "--mode",
+            "json",
+            "--no-session",
+            "-nc",
+            "-ns",
+            "-np",
+            "-na",
+            "-e",
+            str(HERE / "task-tools.ts"),
+            "--provider",
+            name,
+            "--model",
+            model,
+            "--thinking",
+            THINKING,
+            "--append-system-prompt",
+            note(session),
+        ]
+        done = await taskbridge.run_process(
+            argv,
+            session,
+            env=env,
+            cwd=str(work),
+            on_line=run.on_line,
+            stdin=prompt.encode(),
+            stop_before_sec=STOP_BEFORE_SEC,
+            log_prefix="pi: ",
+        )
+        left = session.time_left()
+        if (
+            prompt is not session.instruction
+            or done.stopped
+            or not run.replies
+            or (left is not None and left < AUDIT_MIN_SEC)
+        ):
+          break
+        await session.log(f"audit pass starts after {run.replies} replies")
   if not run.replies:
     raise RuntimeError(
         f"pi exited with {done.code} before the model answered:"
