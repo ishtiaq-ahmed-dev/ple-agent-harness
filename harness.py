@@ -86,6 +86,21 @@ NOTE = (
 # acceptance checks from the instruction and repairs the deliverables. Skipped
 # when the first pass ran out of time or fewer than AUDIT_MIN_SEC remain.
 AUDIT_MIN_SEC = 900
+# Ablation switches, set under `env:` in submission.yaml ("0" turns one off).
+AUDIT_ON = os.environ.get("PI_AUDIT", "1") != "0"
+RESUME_ON = os.environ.get("PI_RESUME", "1") != "0"
+# Resume after a model outage: wait, then continue the same Pi session. Give up
+# after this many restarts in a row without a model reply (about 30 minutes,
+# with Pi's own 4 minutes of retries each) or when little time is left.
+RESUME_WAIT_SEC = 60
+RESUME_MAX_STALLED = 6
+RESUME_MIN_SEC = 300
+RESUME = (
+    "The connection to the model was interrupted and has been restored."
+    " Continue the task from where you stopped; the instruction and your work"
+    " so far are above. When you are done, reply with a short summary of what"
+    " you delivered and where."
+)
 AUDIT = (
     "Another engineer has already worked on the task below and left"
     " deliverables in the working directory. You are the independent reviewer"
@@ -221,6 +236,8 @@ class Run:
 
   def __init__(self, session: taskbridge.Session, model: str):
     self.session, self.model, self.replies = session, model, 0
+    # ok: replies that were not errors; failed: the latest reply was an error
+    self.ok, self.failed = 0, False
 
   async def on_event(self, event: dict[str, Any]) -> None:
     """Processes a parsed JSON event from Pi, updating final message and usage.
@@ -231,6 +248,8 @@ class Run:
     kind, message = event.get("type"), event.get("message") or {}
     if kind == "message_end" and message.get("role") == "assistant":
       self.replies += 1
+      self.failed = message.get("stopReason") == "error"
+      self.ok += not self.failed
       text = "\n".join(
           b.get("text", "")
           for b in message.get("content") or []
@@ -271,6 +290,59 @@ class Run:
       return
     if isinstance(event, dict):
       await self.on_event(event)
+
+
+async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
+  """Runs the task prompt, then the audit prompt, resuming after model outages.
+
+  Pi exits once its own retries run out (about 4 minutes of model errors). With
+  budget left that wastes the task, so the same Pi session is continued after a
+  pause, until `RESUME_MAX_STALLED` restarts in a row bring no model reply.
+
+  Args:
+    session: Active task session.
+    run: Event tracker shared by every Pi process of the task.
+    launch: `await launch(prompt, resume)` runs one Pi process and returns its
+      `taskbridge.Finished`; `resume` continues the latest Pi session.
+
+  Returns:
+    The `Finished` of the last Pi process.
+  """
+  prompts = [session.instruction]
+  if AUDIT_ON:
+    prompts.append(AUDIT + session.instruction)
+  for i, prompt in enumerate(prompts):
+    start, stalled, text, resume = run.ok, 0, prompt, False
+    while True:
+      before = run.ok
+      done = await launch(text, resume)
+      left = session.time_left()
+      stalled = 0 if run.ok > before else stalled + 1
+      if (
+          not RESUME_ON
+          or done.stopped
+          or not run.failed
+          or stalled >= RESUME_MAX_STALLED
+          or (left is not None and left < RESUME_MIN_SEC)
+      ):
+        break
+      await session.log(
+          f"pi exited on a model error; restart {stalled} without progress,"
+          f" next in {RESUME_WAIT_SEC} s"
+      )
+      await asyncio.sleep(RESUME_WAIT_SEC)
+      # nothing answered yet: send the prompt again instead of continuing
+      resume = run.ok > start
+      text = RESUME if resume else prompt
+    if (
+        i + 1 == len(prompts)
+        or done.stopped
+        or not run.ok
+        or (left is not None and left < AUDIT_MIN_SEC)
+    ):
+      break
+    await session.log(f"audit pass starts after {run.replies} replies")
+  return done
 
 
 async def solve(session: taskbridge.Session) -> str:
@@ -314,13 +386,16 @@ async def solve(session: taskbridge.Session) -> str:
           configure, agent_dir, relay, session, env
       )
       run = Run(session, model)
-      for prompt in (session.instruction, AUDIT + session.instruction):
+
+      async def launch(prompt: str, resume: bool) -> taskbridge.Finished:
         argv = [
             PI,
             "--print",
             "--mode",
             "json",
-            "--no-session",
+            "--session-dir",
+            str(pathlib.Path(scratch) / "sessions"),
+            *(["--continue"] if resume else []),
             "-nc",
             "-ns",
             "-np",
@@ -336,7 +411,7 @@ async def solve(session: taskbridge.Session) -> str:
             "--append-system-prompt",
             note(session),
         ]
-        done = await taskbridge.run_process(
+        return await taskbridge.run_process(
             argv,
             session,
             env=env,
@@ -346,15 +421,8 @@ async def solve(session: taskbridge.Session) -> str:
             stop_before_sec=STOP_BEFORE_SEC,
             log_prefix="pi: ",
         )
-        left = session.time_left()
-        if (
-            prompt is not session.instruction
-            or done.stopped
-            or not run.replies
-            or (left is not None and left < AUDIT_MIN_SEC)
-        ):
-          break
-        await session.log(f"audit pass starts after {run.replies} replies")
+
+      done = await drive(session, run, launch)
   if not run.replies:
     raise RuntimeError(
         f"pi exited with {done.code} before the model answered:"
