@@ -113,6 +113,19 @@ AUDIT_MIN_SEC = 900
 # Ablation switches, set under `env:` in submission.yaml ("0" turns one off).
 AUDIT_ON = os.environ.get("PI_AUDIT", "1") != "0"
 RESUME_ON = os.environ.get("PI_RESUME", "1") != "0"
+RECEIPT_ON = os.environ.get("PI_RECEIPT", "1") != "0"
+# Delivery check: one more turn in the same Pi session after the task pass.
+# (In run g-roof-deck-design the agent reported a finished archive it had never
+# written, and the task scored 0.) Skipped with under RECEIPT_MIN_SEC left.
+RECEIPT_MIN_SEC = 300
+RECEIPT = (
+    "Before this is handed in: list every deliverable the instruction requires,"
+    " each with the exact path it must be at. Show each one with `ls -l`, and"
+    " list the contents of any archive. If one is missing, empty, in another"
+    " place, or not in the required format, fix that now and show the listing"
+    " again. Reply with the final listing and a short summary of what you"
+    " delivered and where."
+)
 # Resume after a model outage: wait, then continue the same Pi session. Give up
 # after this many restarts in a row without a model reply (about 30 minutes,
 # with Pi's own 4 minutes of retries each) or when little time is left.
@@ -342,11 +355,14 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
   Returns:
     The `Finished` of the last Pi process.
   """
-  prompts = [(session.instruction, "")]
+  # (prompt, role text, continue the previous Pi session, seconds it needs)
+  prompts = [(session.instruction, "", False, 0)]
+  if RECEIPT_ON:
+    prompts.append((RECEIPT, "", True, RECEIPT_MIN_SEC))
   if AUDIT_ON:
-    prompts.append((AUDIT + MARK + session.instruction, AUDIT))
-  for i, (prompt, brief) in enumerate(prompts):
-    start, stalled, text, resume = run.ok, 0, prompt, False
+    prompts.append((AUDIT + MARK + session.instruction, AUDIT, False, AUDIT_MIN_SEC))
+  for i, (prompt, brief, cont, _) in enumerate(prompts):
+    start, stalled, text, resume = run.ok, 0, prompt, cont
     while True:
       before = run.ok
       done = await launch(text, resume, brief)
@@ -366,16 +382,18 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
       )
       await asyncio.sleep(RESUME_WAIT_SEC)
       # nothing answered yet: send the prompt again instead of continuing
-      resume = run.ok > start
-      text = RESUME if resume else prompt
+      answered = run.ok > start
+      resume = cont or answered
+      text = RESUME if answered else prompt
     if (
         i + 1 == len(prompts)
         or done.stopped
         or not run.ok
-        or (left is not None and left < AUDIT_MIN_SEC)
+        or (left is not None and left < prompts[i + 1][3])
     ):
       break
-    await session.log(f"audit pass starts after {run.replies} replies")
+    name = "audit pass" if prompts[i + 1][1] else "delivery check"
+    await session.log(f"{name} starts after {run.replies} replies")
   return done
 
 
