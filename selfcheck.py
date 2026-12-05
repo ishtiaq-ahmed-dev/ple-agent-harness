@@ -66,6 +66,15 @@ assert play([(5, 0, 0), (0, 1, 0), (1, 0, 0)], receipt=True, audit=False) == [
     ("task", False), ("receipt", True), ("receipt", True)]
 # too little time left: no check, and nothing after it
 assert play([(5, 0, 0)], left=200, receipt=True) == [("task", False)]
+# context cap: a 1M-window model compacts at CONTEXT_CAP; a small window is left alone
+assert [harness.tokens(x) for x in ("1M", "1.0M", "200K", "131.1K", "x")] == [
+    1_000_000, 1_000_000, 200_000, 131_100, 0]
+harness.CONTEXT_CAP = 300_000
+assert harness.settings("anthropic", "m", 1_000_000)["compaction"] == {
+    "modelOverrides": {"anthropic/m": {"reserveTokens": 700_000}}}
+assert "compaction" not in harness.settings("model", "m", 128_000)
+harness.CONTEXT_CAP = 0
+assert "compaction" not in harness.settings("anthropic", "m", 1_000_000)
 # the system prompt keeps the instruction (and the reviewer brief) through compaction
 s = types.SimpleNamespace(instruction="TASK-TEXT", workdir="/w", time_left=lambda: None)
 assert harness.note(s).endswith("TASK-TEXT") and harness.AUDIT not in harness.note(s)

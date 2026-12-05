@@ -72,6 +72,11 @@ COMPAT = {
     "supportsMidConvoSystemMessages": False,
     "supportsMidConvoToolChanges": False,
 }
+# Working-context cap in tokens (0 = Pi's default, the model's whole window).
+# On a 1M-window model the context of run o-roof-deck-design reached 534k
+# tokens by request 106, so every later request re-read half a million cached
+# tokens; compacting earlier bounds the cost of each request.
+CONTEXT_CAP = int(os.environ.get("PI_CONTEXT_CAP", "300000"))
 # A model pi's catalog does not know gets these limits; tune them for yours.
 UNKNOWN_MODEL = {"input": ["text"], "contextWindow": 128000, "maxTokens": 16384}
 NOTE = (
@@ -215,11 +220,20 @@ def provider() -> tuple[str, dict[str, Any]]:
   }
 
 
-def in_catalog(name: str, model: str, env: dict[str, str]) -> bool:
-  """Checks whether Pi's built-in model catalog recognizes `model`.
+def tokens(text: str) -> int:
+  """Parses a `pi --list-models` size such as `1M`, `1.0M`, `200K`, `131.1K`."""
+  scale = {"K": 1_000, "M": 1_000_000}.get(text[-1:].upper())
+  try:
+    return int(float(text[:-1]) * scale) if scale else int(text)
+  except ValueError:
+    return 0
 
-  If the probe hangs beyond `CATALOG_TIMEOUT_SEC` or fails, returns `False` so
-  the model is configured explicitly with `UNKNOWN_MODEL` limits.
+
+def catalog_window(name: str, model: str, env: dict[str, str]) -> int:
+  """Returns the context window Pi's built-in catalog lists for `model`.
+
+  If the probe hangs beyond `CATALOG_TIMEOUT_SEC` or fails, returns 0 so the
+  model is configured explicitly with `UNKNOWN_MODEL` limits.
 
   Args:
     name: Provider name (`anthropic`, `google`, or `model`).
@@ -227,7 +241,8 @@ def in_catalog(name: str, model: str, env: dict[str, str]) -> bool:
     env: Subprocess environment variables for the Pi CLI probe.
 
   Returns:
-    `True` if `(name, model)` appears in `pi --list-models`, else `False`.
+    The window in tokens if `(name, model)` appears in `pi --list-models`
+    (at least 1, so a known model is never mistaken for unknown), else 0.
   """
   try:
     out = subprocess.run(
@@ -239,8 +254,28 @@ def in_catalog(name: str, model: str, env: dict[str, str]) -> bool:
         check=False,
     ).stdout
   except (subprocess.TimeoutExpired, OSError):
-    return False
-  return any(line.split()[:2] == [name, model] for line in out.splitlines())
+    return 0
+  for line in out.splitlines():
+    cells = line.split()
+    if cells[:2] == [name, model]:
+      return max(tokens(cells[2]) if len(cells) > 2 else 0, 1)
+  return 0
+
+
+def settings(name: str, model: str, window: int) -> dict[str, Any]:
+  """Returns Pi's settings, with compaction capped at `CONTEXT_CAP` tokens.
+
+  Pi compacts when the context exceeds `window - reserveTokens`, so the cap is
+  expressed as a per-model reserve (Pi docs, "per-model compaction overrides").
+  """
+  out = dict(SETTINGS)
+  if CONTEXT_CAP and window - CONTEXT_CAP > 16384:
+    out["compaction"] = {
+        "modelOverrides": {
+            f"{name}/{model}": {"reserveTokens": window - CONTEXT_CAP}
+        }
+    }
+  return out
 
 
 def configure(
@@ -265,10 +300,14 @@ def configure(
   models = agent_dir / "models.json"
   # `pi --list-models` reads the provider here
   models.write_text(json.dumps({"providers": {name: config}}))
-  if not in_catalog(name, model, env):
+  window = catalog_window(name, model, env)
+  if not window:
+    window = UNKNOWN_MODEL["contextWindow"]
     config["models"] = [{"id": model, "name": model, **UNKNOWN_MODEL}]
     models.write_text(json.dumps({"providers": {name: config}}))
-  (agent_dir / "settings.json").write_text(json.dumps(SETTINGS))
+  (agent_dir / "settings.json").write_text(
+      json.dumps(settings(name, model, window))
+  )
   servers = {
       s["name"]: {"url": relay.mcp_url(s["name"]), "timeout": 300}
       for s in session.mcp_servers
