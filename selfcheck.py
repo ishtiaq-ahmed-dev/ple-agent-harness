@@ -11,7 +11,7 @@ harness.RESUME_WAIT_SEC = 0
 def play(script, left=10_000.0, audit=True, resume=True):
   """Runs drive() against scripted Pi outcomes; returns the launch calls."""
   harness.AUDIT_ON, harness.RESUME_ON = audit, resume
-  logs, calls, steps = [], [], iter(script)
+  logs, calls, steps, audit_from = [], [], iter(script), [10**9]
 
   async def log(text):
     logs.append(text)
@@ -21,7 +21,11 @@ def play(script, left=10_000.0, audit=True, resume=True):
   )
   run = harness.Run(session, "m")
 
-  async def launch(prompt, resume):
+  async def launch(prompt, resume, brief):
+    # the reviewer brief goes with every audit process, resumed ones too
+    if prompt.startswith(harness.AUDIT):
+      audit_from[0] = min(audit_from[0], len(calls))
+    assert (brief == harness.AUDIT) == (len(calls) >= audit_from[0]), calls
     calls.append(("audit" if prompt.startswith(harness.AUDIT) else
                   "resume" if prompt == harness.RESUME else "task", resume))
     ok, failed, stopped = next(steps)
@@ -53,4 +57,10 @@ assert play([(5, 1, 0)], audit=False, resume=False) == [("task", False)]
 # outage inside the audit continues the audit session
 assert play([(5, 0, 0), (2, 1, 0), (1, 0, 0)]) == [
     ("task", False), ("audit", False), ("resume", True)]
+# the system prompt keeps the instruction (and the reviewer brief) through compaction
+s = types.SimpleNamespace(instruction="TASK-TEXT", workdir="/w", time_left=lambda: None)
+assert harness.note(s).endswith("TASK-TEXT") and harness.AUDIT not in harness.note(s)
+assert harness.AUDIT in harness.note(s, harness.AUDIT)
+s.instruction = "x" * (harness.PIN_MAX_BYTES + 1)
+assert "xxx" not in harness.note(s)
 print("selfcheck ok")
