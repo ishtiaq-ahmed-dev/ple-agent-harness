@@ -86,8 +86,16 @@ NOTE = (
     " more that can fail a check. Where the instruction names a tool, library"
     " or standard, check your work with it as well as with your own tests, and"
     " leave clear margin on every limit: a value exactly at its limit, or"
-    " parts that only just touch, can fail under a grader's tolerance. When"
-    " you are done, reply with a short summary of what you delivered and where."
+    " parts that only just touch, can fail under a grader's tolerance. Where"
+    " the instruction says how the work is graded, plan by it: if credit"
+    " depends on every hard requirement holding, check each one in every case"
+    " the instruction lists before improving anything else. A list or register"
+    " of the requirements, sources or assumptions you applied is graded too,"
+    " where one is asked for: go through each governing document in turn and"
+    " record every requirement your work depends on, with its clause and value"
+    " exactly as written, because one you met but did not record may earn no"
+    " credit. When you are done, reply with a short summary of what you"
+    " delivered and where."
 )
 # The instruction is repeated in the system prompt, which Pi's conversation
 # compaction never drops. (In run p12 the agent lost the task text after each
