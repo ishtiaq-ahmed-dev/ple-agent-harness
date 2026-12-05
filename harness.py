@@ -79,9 +79,25 @@ NOTE = (
     " container, whose working directory is {workdir}; it has no internet"
     " access. Read the whole instruction and the files it points to, put every"
     " deliverable exactly where and in the format the instruction asks, and"
-    " check what you wrote. When you are done, reply with a short summary of"
-    " what you delivered and where."
+    " check what you wrote. Take every name, number and layout from the"
+    " instruction and its files, not from assumption; if you cannot read one"
+    " of them with your tools, say so in your summary. Do not add things to a"
+    " deliverable that the instruction did not ask for; each one is something"
+    " more that can fail a check. Where the instruction names a tool, library"
+    " or standard, check your work with it as well as with your own tests, and"
+    " leave clear margin on every limit: a value exactly at its limit, or"
+    " parts that only just touch, can fail under a grader's tolerance. When"
+    " you are done, reply with a short summary of what you delivered and where."
 )
+# The instruction is repeated in the system prompt, which Pi's conversation
+# compaction never drops. (In run p12 the agent lost the task text after each
+# compaction and searched the filesystem for it.) Skipped for an instruction
+# too long for one argv string (128 KiB on Linux).
+PINNED = (
+    "\n\nThe task instruction is repeated below so that it stays available when"
+    " earlier conversation is summarized away.\n\n--- TASK INSTRUCTION ---\n"
+)
+PIN_MAX_BYTES = 60000
 # Second pass: a fresh Pi session (no memory of the first) re-derives the
 # acceptance checks from the instruction and repairs the deliverables. Skipped
 # when the first pass ran out of time or fewer than AUDIT_MIN_SEC remain.
@@ -106,25 +122,31 @@ AUDIT = (
     " deliverables in the working directory. You are the independent reviewer"
     " who signs them off. Do not trust their summary, notes, or check scripts:"
     " their checks may share the mistakes of their design.\n"
-    "1. Read the instruction and the files it points to. List every"
-    " requirement the deliverables are graded on: gates, formats, file"
-    " locations, numeric limits, tolerances and allowances, exactly as"
-    " written.\n"
-    "2. Write your own checks from that list alone, using the strictest"
-    " reading of each rule, and run them on the delivered files.\n"
-    "3. Fix every failure in the deliverables and re-run your checks until"
+    "1. Read the instruction and the files it points to. Write down, in a"
+    " notes file outside the deliverables, every requirement the deliverables"
+    " are graded on: gates, formats, file locations, numeric limits,"
+    " tolerances and allowances, exactly as written.\n"
+    "2. Write new checks from that list alone and run them on the delivered"
+    " files. Use the strictest reading of each rule, and where the instruction"
+    " names a tool, library or standard, use its own checker too. Do not open"
+    " or run the earlier check scripts until yours have run.\n"
+    "3. Look for what was added without being asked for, and for values that"
+    " sit exactly on a limit or parts that only just touch: remove the first,"
+    " give the second clear margin.\n"
+    "4. Fix every failure in the deliverables and re-run your checks until"
     " they pass. Keep what already passes; do not start over unless a"
     " deliverable is missing or unusable.\n"
-    "Reply with a short summary of what is delivered and where.\n\n"
-    "--- TASK INSTRUCTION ---\n"
+    "Reply with a short summary of what is delivered and where, and which"
+    " check backs each claim."
 )
+MARK = "\n\n--- TASK INSTRUCTION ---\n"
 TIME_NOTE = (
     " You have about {minutes} minutes in all; leave time to finish the"
     " deliverables."
 )
 
 
-def note(session: taskbridge.Session) -> str:
+def note(session: taskbridge.Session, brief: str = "") -> str:
   """Returns the text appended to Pi's system prompt for a task.
 
   Pi is stopped `STOP_BEFORE_SEC` before the deadline, so the prompt note
@@ -132,15 +154,18 @@ def note(session: taskbridge.Session) -> str:
 
   Args:
     session: Active task session.
+    brief: Role text of the pass (the audit brief), kept with the instruction.
 
   Returns:
-    `NOTE` for the task's workdir, plus `TIME_NOTE` when the task has a limit.
+    `NOTE` for the task's workdir, plus `TIME_NOTE` when the task has a limit,
+    plus the brief and the instruction when they fit in `PIN_MAX_BYTES`.
   """
   left = session.time_left()
   text = NOTE.format(workdir=session.workdir)
-  if left is None:
-    return text
-  return text + TIME_NOTE.format(minutes=int(left // 60))
+  if left is not None:
+    text += TIME_NOTE.format(minutes=int(left // 60))
+  pinned = (brief and "\n\n" + brief) + PINNED + session.instruction
+  return text + pinned if len(pinned.encode()) <= PIN_MAX_BYTES else text
 
 
 def provider() -> tuple[str, dict[str, Any]]:
@@ -302,20 +327,21 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
   Args:
     session: Active task session.
     run: Event tracker shared by every Pi process of the task.
-    launch: `await launch(prompt, resume)` runs one Pi process and returns its
-      `taskbridge.Finished`; `resume` continues the latest Pi session.
+    launch: `await launch(prompt, resume, brief)` runs one Pi process and
+      returns its `taskbridge.Finished`; `resume` continues the latest Pi
+      session; `brief` is the pass's role text for the system prompt.
 
   Returns:
     The `Finished` of the last Pi process.
   """
-  prompts = [session.instruction]
+  prompts = [(session.instruction, "")]
   if AUDIT_ON:
-    prompts.append(AUDIT + session.instruction)
-  for i, prompt in enumerate(prompts):
+    prompts.append((AUDIT + MARK + session.instruction, AUDIT))
+  for i, (prompt, brief) in enumerate(prompts):
     start, stalled, text, resume = run.ok, 0, prompt, False
     while True:
       before = run.ok
-      done = await launch(text, resume)
+      done = await launch(text, resume, brief)
       left = session.time_left()
       stalled = 0 if run.ok > before else stalled + 1
       if (
@@ -387,7 +413,9 @@ async def solve(session: taskbridge.Session) -> str:
       )
       run = Run(session, model)
 
-      async def launch(prompt: str, resume: bool) -> taskbridge.Finished:
+      async def launch(
+          prompt: str, resume: bool, brief: str
+      ) -> taskbridge.Finished:
         argv = [
             PI,
             "--print",
@@ -409,7 +437,7 @@ async def solve(session: taskbridge.Session) -> str:
             "--thinking",
             THINKING,
             "--append-system-prompt",
-            note(session),
+            note(session, brief),
         ]
         return await taskbridge.run_process(
             argv,
