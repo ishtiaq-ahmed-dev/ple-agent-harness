@@ -121,15 +121,31 @@ RESUME_ON = os.environ.get("PI_RESUME", "1") != "0"
 RECEIPT_ON = os.environ.get("PI_RECEIPT", "1") != "0"
 # Delivery check: one more turn in the same Pi session after the task pass.
 # (In run g-roof-deck-design the agent reported a finished archive it had never
-# written, and the task scored 0.) Skipped with under RECEIPT_MIN_SEC left.
-RECEIPT_MIN_SEC = 300
+# written, and the task scored 0.) The same turn closes gaps in a requested
+# register of requirements. (In run o-roof-deck-design the design met all 21
+# hard requirement families, but four had no register row, so they earned
+# nothing and the task scored 0.33 instead of about 0.83.) Skipped with under
+# RECEIPT_MIN_SEC left.
+RECEIPT_MIN_SEC = 600
 RECEIPT = (
-    "Before this is handed in: list every deliverable the instruction requires,"
-    " each with the exact path it must be at. Show each one with `ls -l`, and"
-    " list the contents of any archive. If one is missing, empty, in another"
-    " place, or not in the required format, fix that now and show the listing"
-    " again. Reply with the final listing and a short summary of what you"
-    " delivered and where."
+    "Before this is handed in, two checks.\n"
+    "1. Deliverables. List every deliverable the instruction requires, each"
+    " with the exact path it must be at. Show each one with `ls -l`, and list"
+    " the contents of any archive. If one is missing, empty, in another place,"
+    " or not in the required format, fix it.\n"
+    "2. Register. Skip this step unless the instruction asks for a register or"
+    " list of the requirements, sources or assumptions you applied. Such a"
+    " list is credited requirement by requirement, and a requirement you met"
+    " but did not list can forfeit the credit for meeting it, so a gap costs"
+    " far more than one more correct row. Take each check or constraint the"
+    " instruction says the work is judged on, name the clause that governs it,"
+    " and confirm that clause has a row. Then read each governing document"
+    " again from start to end and add a row for every requirement that binds"
+    " your work and has none yet, within the row limit and the row rules the"
+    " instruction sets; cite only documents that are in force. Rebuild the"
+    " deliverable and repeat step 1.\n"
+    "Reply with the final listing and a short summary of what you delivered"
+    " and where."
 )
 # Resume after a model outage: wait, then continue the same Pi session. Give up
 # after this many restarts in a row without a model reply (about 30 minutes,
