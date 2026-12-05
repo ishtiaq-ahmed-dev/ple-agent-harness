@@ -402,6 +402,9 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
     prompts.append((AUDIT + MARK + session.instruction, AUDIT, False, AUDIT_MIN_SEC))
   for i, (prompt, brief, cont, _) in enumerate(prompts):
     start, stalled, text, resume = run.ok, 0, prompt, cont
+    # some tasks are graded on the final message itself: a pass that continues
+    # the session must add to the task's answer, not replace it
+    answer = getattr(session, "final_message", "") if cont else ""
     while True:
       before = run.ok
       done = await launch(text, resume, brief)
@@ -424,6 +427,8 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
       answered = run.ok > start
       resume = cont or answered
       text = RESUME if answered else prompt
+    if answer and session.final_message != answer:
+      session.final_message = answer + "\n\n" + session.final_message
     if (
         i + 1 == len(prompts)
         or done.stopped

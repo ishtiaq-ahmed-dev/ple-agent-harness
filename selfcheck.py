@@ -29,6 +29,7 @@ def play(script, left=10_000.0, audit=True, resume=True, receipt=False):
     calls.append(("audit" if prompt.startswith(harness.AUDIT) else
                   "resume" if prompt == harness.RESUME else
                   "receipt" if prompt == harness.RECEIPT else "task", resume))
+    session.final_message = calls[-1][0].upper()
     ok, failed, stopped = next(steps)
     run.replies += ok + failed
     run.ok += ok
@@ -36,6 +37,7 @@ def play(script, left=10_000.0, audit=True, resume=True, receipt=False):
     return types.SimpleNamespace(stopped=stopped, code=0, stderr="")
 
   asyncio.run(harness.drive(session, run, launch))
+  play.final = getattr(session, "final_message", "")
   return calls
 
 
@@ -61,6 +63,9 @@ assert play([(5, 0, 0), (2, 1, 0), (1, 0, 0)]) == [
 # delivery check: same Pi session, between the task and the audit
 assert play([(5, 0, 0), (1, 0, 0), (3, 0, 0)], receipt=True) == [
     ("task", False), ("receipt", True), ("audit", False)]
+# the task's own answer stays first in the final message; the listing follows it
+play([(5, 0, 0), (1, 0, 0)], receipt=True, audit=False)
+assert play.final == "TASK\n\nRECEIPT", play.final
 # outage before the check answers: ask again, still in the same session
 assert play([(5, 0, 0), (0, 1, 0), (1, 0, 0)], receipt=True, audit=False) == [
     ("task", False), ("receipt", True), ("receipt", True)]
