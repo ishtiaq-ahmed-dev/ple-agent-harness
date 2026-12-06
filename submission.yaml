@@ -21,3 +21,4 @@ install: >-
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
   PI_AUDIT: "0"
+  PI_TIME_CAP_SEC: "7200"
