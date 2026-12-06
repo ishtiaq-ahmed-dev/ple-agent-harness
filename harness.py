@@ -142,8 +142,11 @@ RECEIPT = (
     " and confirm that clause has a row. Then read each governing document"
     " again from start to end and add a row for every requirement that binds"
     " your work and has none yet, within the row limit and the row rules the"
-    " instruction sets; cite only documents that are in force. Rebuild the"
-    " deliverable and repeat step 1.\n"
+    " instruction sets; cite only documents that are in force. A row is"
+    " matched to its clause by what it quotes, so give each row one clause and"
+    " every number that clause states for the item, as written there, rather"
+    " than only the number that ended up governing your design, and no number"
+    " from another clause. Rebuild the deliverable and repeat step 1.\n"
     "Reply with the final listing and a short summary of what you delivered"
     " and where."
 )
