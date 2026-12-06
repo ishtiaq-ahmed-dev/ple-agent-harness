@@ -21,7 +21,10 @@ def play(script, left=10_000.0, audit=True, resume=True, receipt=False):
   )
   run = harness.Run(session, "m")
 
-  async def launch(prompt, resume, brief):
+  play.reserves = []
+
+  async def launch(prompt, resume, brief, reserve):
+    play.reserves.append(reserve)
     # the reviewer brief goes with every audit process, resumed ones too
     if prompt.startswith(harness.AUDIT):
       audit_from[0] = min(audit_from[0], len(calls))
@@ -51,8 +54,15 @@ assert play([(0, 1, 0), (4, 0, 0), (1, 0, 0)])[:2] == [
     ("task", False), ("task", False)]
 # model stays down: 6 restarts without progress, then no audit (nothing answered)
 assert len(play([(0, 1, 0)] * 20)) == 6
-# stopped by the time budget: no resume, no audit
-assert play([(5, 1, 1)]) == [("task", False)]
+# stopped at the deadline itself: no resume, no audit
+assert play([(5, 1, 1)], left=100) == [("task", False)]
+# stopped by its own budget with the reserve still left: the check still runs
+assert play([(5, 0, 1), (1, 0, 0)], receipt=True, audit=False) == [
+    ("task", False), ("receipt", True)]
+# each pass stops early enough for the passes after it
+play([(5, 0, 0), (1, 0, 0), (3, 0, 0)], receipt=True)
+assert play.reserves == [
+    harness.RECEIPT_MIN_SEC + harness.AUDIT_MIN_SEC, harness.AUDIT_MIN_SEC, 0]
 # too little time left for an audit
 assert play([(5, 0, 0)], left=600) == [("task", False)]
 # switches off: one plain run, like the kit sample
