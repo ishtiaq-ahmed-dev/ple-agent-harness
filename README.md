@@ -1,63 +1,60 @@
-# pi-opus: Pi Coding Agent on Claude Opus 5.5
+# PLE agent harness: Pi on Claude Opus 5.5 with a delivery and register check
 
-Wraps the open-source [Pi](https://github.com/badlogic/pi-mono) coding agent
-(`@earendil-works/pi-coding-agent`, pinned to `1.1.0`) on the Google-sponsored
-`google-cloud/claude-opus-5-5` model. `harness.py` and the TypeScript extension
-`task-tools.ts` bridge Pi to the serve protocol.
+Entry for the Kaggle competition "Google - Agent Harness on Physical-Engineering's Last Exam (PLE)".
+It builds on the competition kit's `pi-opus` sample (the open-source Pi coding agent,
+`@earendil-works/pi-coding-agent` pinned to `1.1.0`) and declares `google-cloud/claude-opus-5-5`.
 
-## How it works
+## What it adds to the sample
 
-`serve.py` starts the WebSocket server (`taskbridge.run(harness.solve)`). For
-each task connection, `harness.py`:
+All changes are in `harness.py`. None of them names a task or branches on task content.
 
-1. Starts a local `taskbridge.Relay` so Pi can reach the task container over HTTP.
-2. Writes per-task Pi configuration files into a scratch directory: `models.json`, `settings.json`, and `mcp.json` (pointing to the relay URLs of the task's MCP servers).
-3. Runs `pi --print --mode json` with the task instruction piped to stdin. Pi handles the agent loop, tool execution, retries, and context compaction.
-4. Streams Pi's JSON events into `log` and `usage` messages and returns Pi's final answer as `final_message`.
+| Change | Why | Switch (under `env:` in `submission.yaml`) |
+|---|---|---|
+| The task instruction is repeated in the system prompt | Pi's context compaction never drops the system prompt; without this the agent lost the task text after compaction and searched the disk for it | always on |
+| A short system note | Take every name and number from the task files, add nothing that was not asked for, leave margin on limits, plan by the grading rule the task states, and treat a requested register of requirements as a graded deliverable | always on |
+| Check turn after the task pass, in the same agent session | Step 1: every required deliverable exists at its path (one model reported a finished archive it had never written). Step 2, only when the task asks for a register of applied requirements: every judged check has its governing clause in the register, each row quotes every number its clause states | `PI_RECEIPT` (default on) |
+| Each pass stops early enough for the passes after it | Otherwise a long task pass uses the whole time limit and the check turn never runs | always on |
+| Working-context cap | On a 1M-token model the context reached 534k tokens by request 106, so every later request re-read half a million cached tokens. Compaction is triggered at the cap through Pi's per-model reserve | `PI_CONTEXT_CAP` (default 300000, 0 = off) |
+| Time budget per task | Bounds a run; also the knob for the score-against-compute curve | `PI_TIME_CAP_SEC` (0 = the task's own limit) |
+| Resume after a model outage | Pi exits after about 4 minutes of model errors; the same session is continued after a pause | `PI_RESUME` (default on) |
+| Independent audit pass (a second, fresh agent session) | Kept as an ablation; it cost about four times the tokens for no measured gain, so it is off in this entry | `PI_AUDIT` (off here) |
 
-Because Pi runs inside the serve container while the project files live in the
-task container, the TypeScript extension `task-tools.ts` overrides Pi's `read`,
-`write`, `edit`, and `bash` tools to execute inside the task container via the
-relay (resolving relative paths and running commands in the task's `workdir`).
+`selfcheck.py` exercises the pass logic, the context cap and the time budget without a model:
+`python3 selfcheck.py` prints `selfcheck ok`.
+
+## Files
 
 | File | Purpose |
 |---|---|
-| `submission.yaml` | Installs Pi via `npm ci` and a Python venv for the wrapper, then runs `serve.py` |
-| `package.json`, `package-lock.json` | Pinned Pi package and dependency lockfile |
-| `serve.py` | WebSocket entrypoint (`taskbridge.run(harness.solve)`) |
-| `harness.py` | Per-task Pi configuration, subprocess management, and event streaming |
-| `task-tools.ts` | Pi extension redirecting `read`, `write`, `edit`, and `bash` to the task container |
-| `taskbridge.py` | Serve protocol and local HTTP relay (shared across Python samples) |
+| `submission.yaml` | Entry name, model, install and serve commands, switches |
+| `serve.py` | WebSocket entry point (`taskbridge.run(harness.solve)`) |
+| `harness.py` | Pass orchestration, Pi configuration, event streaming |
+| `task-tools.ts` | Pi extension that runs `read`, `write`, `edit` and `bash` inside the task container |
+| `taskbridge.py` | Serve protocol and local relay, unchanged from the kit |
+| `selfcheck.py` | Model-free check of the orchestration logic |
+| `artifacts/` | Dev-set outputs written by `eval/run.py` from this harness |
 
-## Customizing
+## Reproduce
 
-In `harness.py`, you can edit `NOTE` (and `TIME_NOTE`) to append instructions to Pi's system
-prompt, or adjust `THINKING` (`off` through `max`, default `max`, the highest) to change
-the reasoning budget. To customize tools, modify `task-tools.ts` or pass
-additional extensions via `-e` in `harness.py`. To upgrade Pi itself, update
-the version in `package.json`, run `npm install --package-lock-only` to refresh
-`package-lock.json`, and commit both files.
+From a clone of [`google-research/ple`](https://github.com/google-research/ple), with a local model proxy
+that serves `claude-opus-5-5` (see the kit's `docs/models.md`):
 
-To change the model, set `model_api` in `submission.yaml` to any model in
-[`docs/models.md`](../../docs/models.md). Claude models
-(`google-cloud/claude-*`, or `anthropic/*` in a local run on your own key) use
-Pi's native `anthropic` provider, and Gemini models (`google-cloud/gemini-*`, or
-`gemini/*` in a local run) use Pi's native `google` provider, inheriting context
-limits, thinking support, and vision support from Pi's built-in catalog. Any
-model not in Pi 1.1.0's catalog, including OpenAI-compatible models and
-`google-cloud/gemini-4-argon`, falls back to `UNKNOWN_MODEL` in `harness.py`
-(128k context, 16k max output tokens, text-only). Update those limits to match
-your model (for Gemini 4 Argon: 1,048,576 context and 65,536 max output
-tokens). For Argon, also leave `reasoning` unset: Pi's `reasoning: true` sends a
-token budget that Argon rejects with `400`.
+```bash
+uv run python -m kit check ../ple-agent-harness --env-file local.env
+uv run python eval/run.py ../ple-agent-harness --env-file local.env --tasks frame-extension-method
+uv run python -m kit artifacts ../ple-agent-harness
+```
 
-## Notes
+## What the dev runs showed
 
-- Only `read`, `bash`, `edit`, and `write` are enabled. Pi's built-in `grep`, `find`, and `ls` tools are disabled because they would run against the
-  serve container's filesystem rather than the task container (`bash` handles
-  those inside the task container).
-- Individual `bash` calls can run for up to 600 seconds (the protocol maximum).
-- `harness.py` appends the task's remaining minutes to Pi's system prompt, stops Pi 90 seconds before the task deadline, and sends Pi's latest response as `final_message`.
-- Pi is configured (`SETTINGS` in `harness.py`) to retry failed model requests up to 8 times over ~4 minutes, allow up to an hour for silent reasoning streams, and keep Claude's prompt cache warm during long commands.
-- Task MCP servers are passed to Pi via `mcp.json`.
-- `npm ci` installs exact versions from `package-lock.json`, so every build gets the same packages.
+The Writeup has the numbers and their limits. In short: on register-style tasks a strong model gets the
+engineering right and loses most of the score on the register, because a row is credited only when it
+quotes what the clause states; the check turn exists for that. On a task where the stock sample already
+passes every check, this harness scores the same and uses fewer tokens and less time.
+
+`artifacts/` holds only the dev tasks that were run with this exact harness; the other dev tasks have no
+folder. Judge-graded tasks were graded locally with `claude-opus-5-5` as judge.
+
+## Licence
+
+Apache-2.0, as the competition kit sample this is derived from. See `LICENSE`.
