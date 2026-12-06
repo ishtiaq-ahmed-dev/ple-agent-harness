@@ -126,7 +126,7 @@ RECEIPT_ON = os.environ.get("PI_RECEIPT", "1") != "0"
 # hard requirement families, but four had no register row, so they earned
 # nothing and the task scored 0.33 instead of about 0.83.) Skipped with under
 # RECEIPT_MIN_SEC left.
-RECEIPT_MIN_SEC = 600
+RECEIPT_MIN_SEC = 900
 RECEIPT = (
     "Before this is handed in, two checks.\n"
     "1. Deliverables. List every deliverable the instruction requires, each"
@@ -403,9 +403,10 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
   Args:
     session: Active task session.
     run: Event tracker shared by every Pi process of the task.
-    launch: `await launch(prompt, resume, brief)` runs one Pi process and
-      returns its `taskbridge.Finished`; `resume` continues the latest Pi
-      session; `brief` is the pass's role text for the system prompt.
+    launch: `await launch(prompt, resume, brief, reserve)` runs one Pi process
+      and returns its `taskbridge.Finished`; `resume` continues the latest Pi
+      session; `brief` is the pass's role text for the system prompt;
+      `reserve` is how many seconds before the deadline it must stop.
 
   Returns:
     The `Finished` of the last Pi process.
@@ -421,9 +422,13 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
     # some tasks are graded on the final message itself: a pass that continues
     # the session must add to the task's answer, not replace it
     answer = getattr(session, "final_message", "") if cont else ""
+    # stop this pass early enough for the passes after it. (Run
+    # o2-roof-deck-design spent hours tuning cost and would have reached the
+    # time limit without ever getting to the delivery check.)
+    reserve = sum(p[3] for p in prompts[i + 1:])
     while True:
       before = run.ok
-      done = await launch(text, resume, brief)
+      done = await launch(text, resume, brief, reserve)
       left = session.time_left()
       stalled = 0 if run.ok > before else stalled + 1
       if (
@@ -445,9 +450,10 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
       text = RESUME if answered else prompt
     if answer and session.final_message != answer:
       session.final_message = answer + "\n\n" + session.final_message
+    # a pass stopped by its time budget still hands over to the next one,
+    # which has its reserve left; only too little time ends the run
     if (
         i + 1 == len(prompts)
-        or done.stopped
         or not run.ok
         or (left is not None and left < prompts[i + 1][3])
     ):
@@ -500,7 +506,7 @@ async def solve(session: taskbridge.Session) -> str:
       run = Run(session, model)
 
       async def launch(
-          prompt: str, resume: bool, brief: str
+          prompt: str, resume: bool, brief: str, reserve: int
       ) -> taskbridge.Finished:
         argv = [
             PI,
@@ -532,7 +538,7 @@ async def solve(session: taskbridge.Session) -> str:
             cwd=str(work),
             on_line=run.on_line,
             stdin=prompt.encode(),
-            stop_before_sec=STOP_BEFORE_SEC,
+            stop_before_sec=STOP_BEFORE_SEC + reserve,
             log_prefix="pi: ",
         )
 
