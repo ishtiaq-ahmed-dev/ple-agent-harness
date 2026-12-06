@@ -90,6 +90,15 @@ assert harness.settings("anthropic", "m", 1_000_000)["compaction"] == {
 assert "compaction" not in harness.settings("model", "m", 128_000)
 harness.CONTEXT_CAP = 0
 assert "compaction" not in harness.settings("anthropic", "m", 1_000_000)
+# time budget: shortens a longer or absent deadline, never lengthens a shorter one
+import time
+for limit, want in ((10_000.0, 7200), (None, 7200), (600.0, 600)):
+  t = types.SimpleNamespace(deadline=None if limit is None else time.monotonic() + limit)
+  t.time_left = lambda t=t: None if t.deadline is None else t.deadline - time.monotonic()
+  harness.TIME_CAP = 7200
+  harness.cap(t)
+  assert abs(t.time_left() - want) < 2, (limit, t.time_left())
+harness.TIME_CAP = 0
 # the system prompt keeps the instruction (and the reviewer brief) through compaction
 s = types.SimpleNamespace(instruction="TASK-TEXT", workdir="/w", time_left=lambda: None)
 assert harness.note(s).endswith("TASK-TEXT") and harness.AUDIT not in harness.note(s)

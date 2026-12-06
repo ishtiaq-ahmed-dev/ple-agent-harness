@@ -39,6 +39,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 from typing import Any
 
 import taskbridge
@@ -77,6 +78,10 @@ COMPAT = {
 # tokens by request 106, so every later request re-read half a million cached
 # tokens; compacting earlier bounds the cost of each request.
 CONTEXT_CAP = int(os.environ.get("PI_CONTEXT_CAP", "300000"))
+# Time budget for the whole task in seconds (0 = the task's own limit). The
+# score-against-compute curve is measured by varying this; run
+# o2-roof-deck-design showed a strong model will otherwise polish for hours.
+TIME_CAP = int(os.environ.get("PI_TIME_CAP_SEC", "0"))
 # A model pi's catalog does not know gets these limits; tune them for yours.
 UNKNOWN_MODEL = {"input": ["text"], "contextWindow": 128000, "maxTokens": 16384}
 NOTE = (
@@ -466,6 +471,13 @@ async def drive(session: taskbridge.Session, run: Run, launch: Any) -> Any:
   return done
 
 
+def cap(session: taskbridge.Session) -> None:
+  """Shortens the task's deadline to `TIME_CAP` seconds from now, if set."""
+  left = session.time_left()
+  if TIME_CAP and (left is None or left > TIME_CAP):
+    session.deadline = time.monotonic() + TIME_CAP
+
+
 async def solve(session: taskbridge.Session) -> str:
   """Runs Pi on a single task and returns the final response.
 
@@ -482,6 +494,7 @@ async def solve(session: taskbridge.Session) -> str:
   Raises:
     RuntimeError: If Pi exits before the model produces any assistant reply.
   """
+  cap(session)
   with tempfile.TemporaryDirectory(
       prefix="pi-",
       dir=os.environ.get("HOME") or None,
